@@ -19,7 +19,7 @@
 #         poorha help       CLI help
 # =============================================================================
 
-VERSION=0.3.1
+VERSION=0.3.2
 CONF_DIR=${POORHA_CONF_DIR:-/etc/poorha}
 CONF=$CONF_DIR/poorha.conf
 GUARD_OFF_FLAG=$CONF_DIR/guard.disable
@@ -1454,19 +1454,32 @@ EOF
 
 tui_main() {
   TUI=1
-  local choice hdr k n s h rows=""
+  local choice hdr k n s h rows="" lh max i tl
   while true; do
     load_conf || die "configuration lost ($CONF)"
     wait_box "Reading the state of $NODE_NAME and $PEER_NAME…"
     peer_probe
     refresh_rows
-    rows=""
-    for k in $(printf '%s\n' "${VM_IDS[@]}" | sort -n); do rows+=$'\n'"  ${ROW[$k]}"; done
-    [ -n "$rows" ] || rows=$'\n  (no protected VM yet: "Select VMs")'
     hdr="On $NODE_NAME, peer $PEER_NAME$( [ "$PEER_DOWN" = 1 ] && printf '\n!! %s is UNREACHABLE' "$PEER_NAME")$(m=$(version_mismatch) && printf '\n!! %s' "$m")"
-    hdr+=$'\n\n'"$(table_head | sed 's/^/  /')$rows"
-    h=$(( $(wc -l <<<"$hdr") + 20 )); n=$(tput lines 2>/dev/null || echo 40); [ "$h" -gt "$n" ] && h=$n
-    choice=$(whiptail --title "poorha $VERSION" --menu "$hdr" "$h" 80 12 \
+    hdr+=$'\n\n'"$(table_head | sed 's/^/  /')"
+    # whiptail silently drops the text that does not fit: on a short terminal the VM rows vanished.
+    # Box = text + menu list + 8 lines of frame: shrink the list (it scrolls) before the rows.
+    n=$(tput lines 2>/dev/null || echo 40)
+    max=$(( n - 8 - 3 - $(wc -l <<<"$hdr") )); [ "$max" -lt 1 ] && max=1   # rows that fit above a 3-line list
+    rows=""; i=0
+    for k in $(printf '%s\n' "${VM_IDS[@]}" | sort -n); do
+      i=$((i + 1))
+      if [ "${#VM_IDS[@]}" -gt "$max" ] && [ "$i" -ge "$max" ]; then
+        rows+=$'\n'"  … $(( ${#VM_IDS[@]} - i + 1 )) more: enlarge the terminal, or see \"Detailed status\""; break
+      fi
+      rows+=$'\n'"  ${ROW[$k]}"
+    done
+    [ -n "$rows" ] || rows=$'\n  (no protected VM yet: "Select VMs")'
+    hdr+=$rows
+    tl=$(wc -l <<<"$hdr")
+    lh=$(( n - 8 - tl )); [ "$lh" -gt 12 ] && lh=12; [ "$lh" -lt 3 ] && lh=3
+    h=$(( tl + lh + 8 )); [ "$h" -gt "$n" ] && h=$n
+    choice=$(whiptail --title "poorha $VERSION" --menu "$hdr" "$h" 80 "$lh" \
       status    "Detailed status" \
       replicate "Replicate a VM (or all) onto its twin" \
       switch    "Planned switchover of a VM" \
@@ -1554,15 +1567,24 @@ internal() {   # commands run by poorha itself on a node, about that node's own 
                done
                write_conf ;;
     _receive)  load_conf || die "no config on $(hostname -s)"
+               # PVE ≥ 9.3 gives every guest its own uid and refuses a restore over a guest whose uid
+               # differs — always the case for twins that existed before the upgrade. The twin is the
+               # same guest for poorha: allow it, where the option exists (unknown to older PVE).
+               IDM=()
+               if { qmrestore help --verbose 1; pct help restore --verbose 1; grep -hs allow-identity-mismatch \
+                      /usr/share/perl5/PVE/CLI/qmrestore.pm /usr/share/perl5/PVE/API2/LXC.pm; } 2>&1 \
+                    | grep -q allow-identity-mismatch; then
+                 IDM=(--allow-identity-mismatch 1)
+               fi
                if [ "${2:-qemu}" = lxc ]; then
                  # pct cannot restore from stdin without being told the volumes: stage the archive
                  mkdir -p "$TMP_DIR"
                  RECV_TMP=$(mktemp -p "$TMP_DIR" --suffix=.tar.zst poorha-XXXXXX) || die "mktemp failed in $TMP_DIR"
                  trap 'rm -f "$RECV_TMP"' EXIT
                  cat >"$RECV_TMP" || die "receiving the archive failed (space in $TMP_DIR?)"
-                 pct restore "$1" "$RECV_TMP" --force 1 --storage "$STORAGE"
+                 pct restore "$1" "$RECV_TMP" --force 1 --storage "$STORAGE" "${IDM[@]}"
                else
-                 zstd -d -q | qmrestore - "$1" --force 1 --unique 0 --storage "$STORAGE"
+                 zstd -d -q | qmrestore - "$1" --force 1 --unique 0 --storage "$STORAGE" "${IDM[@]}"
                fi ;;
     *)         die "unknown internal command: $cmd" ;;
   esac
