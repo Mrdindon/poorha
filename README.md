@@ -108,7 +108,7 @@ Une fois déployé, chaque hôte contient :
 - Hotplug réseau actif sur les VM. C'est le défaut, et c'est ce qui permet de couper ou rebrancher une carte sans redémarrer la VM.
 - Recommandé : l'**agent invité QEMU** dans les VM. La sauvegarde à chaud est alors cohérente, et PoorHA peut détecter l'IP de garde.
 - `arping`, `whiptail` et `zstd` sont installés automatiquement par le déploiement s'ils manquent.
-- **Proxmox VE 9.3 et plus** : chaque invité reçoit une identité (`uid`), et une restauration par-dessus un invité d'un autre `uid` est refusée (« backup belongs to another guest »). C'est toujours le cas des jumeaux créés avant la mise à jour. PoorHA 0.3.2 passe donc `--allow-identity-mismatch 1` quand l'hôte de destination connaît l'option ; le jumeau garde son propre `uid`.
+- **Proxmox VE 9.3 et plus** : chaque invité reçoit une identité (`uid`), et une restauration par-dessus un invité d'un autre `uid` est refusée (« backup belongs to another guest »). C'est toujours le cas des jumeaux créés avant la mise à jour. PoorHA (0.3.3 et plus) passe donc `--allow-identity-mismatch 1` quand l'hôte de destination connaît l'option ; le jumeau garde son propre `uid`.
 
 **Conteneurs.**
 - Couper une carte réseau d'un conteneur demande l'option `link_down` sur ses cartes. Elle existe dans les versions récentes de PVE : vérifie qu'un `pct set <ct> --net0 …,link_down=1` est accepté sur ta version, conteneur démarré.

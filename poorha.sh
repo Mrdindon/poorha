@@ -19,7 +19,7 @@
 #         poorha help       CLI help
 # =============================================================================
 
-VERSION=0.3.2
+VERSION=0.3.3
 CONF_DIR=${POORHA_CONF_DIR:-/etc/poorha}
 CONF=$CONF_DIR/poorha.conf
 GUARD_OFF_FLAG=$CONF_DIR/guard.disable
@@ -1570,12 +1570,12 @@ internal() {   # commands run by poorha itself on a node, about that node's own 
                # PVE ≥ 9.3 gives every guest its own uid and refuses a restore over a guest whose uid
                # differs — always the case for twins that existed before the upgrade. The twin is the
                # same guest for poorha: allow it, where the option exists (unknown to older PVE).
+               # (no "… | grep -q": under pipefail the early exit of grep fails the pipeline; and stdin
+               #  is the archive stream, which the probe must not touch)
                IDM=()
-               if { qmrestore help --verbose 1; pct help restore --verbose 1; grep -hs allow-identity-mismatch \
-                      /usr/share/perl5/PVE/CLI/qmrestore.pm /usr/share/perl5/PVE/API2/LXC.pm; } 2>&1 \
-                    | grep -q allow-identity-mismatch; then
-                 IDM=(--allow-identity-mismatch 1)
-               fi
+               IDM_HELP=$( { qmrestore help --verbose 1; pct help restore --verbose 1; grep -hs allow-identity-mismatch \
+                      /usr/share/perl5/PVE/CLI/qmrestore.pm /usr/share/perl5/PVE/API2/LXC.pm; } </dev/null 2>&1 || true)
+               [[ "$IDM_HELP" == *allow-identity-mismatch* ]] && IDM=(--allow-identity-mismatch 1)
                if [ "${2:-qemu}" = lxc ]; then
                  # pct cannot restore from stdin without being told the volumes: stage the archive
                  mkdir -p "$TMP_DIR"
