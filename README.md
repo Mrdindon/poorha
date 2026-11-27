@@ -4,7 +4,8 @@ Redondance **manuelle** de VM et de **conteneurs LXC** entre deux hôtes Proxmox
 
 Tout tient dans **un seul script**, `poorha.sh`. On le copie sur un hôte, et il se déploie lui-même sur les deux. Il fournit :
 
-- un **menu whiptail** pour l'usage courant, et des **commandes CLI** équivalentes ;
+- une **interface plein écran** (bash pur, clavier et souris) pour l'usage courant, et des **commandes CLI** équivalentes ;
+- des **opérations en arrière-plan** : réplication et bascule continuent si la session SSH tombe ;
 - le **choix des VM protégées** dans une liste à cocher qui couvre les deux nœuds ;
 - la **réplication** de chaque VM vers son jumeau, **dans les deux sens**, une par une ou toutes d'un coup ;
 - la **bascule d'urgence**, la **bascule planifiée** et la **mise en veille**, VM par VM ;
@@ -84,9 +85,11 @@ Dans le menu, choisis *VM settings*, puis *router profile*, puis la carte WAN. E
 
 | Fichier | Rôle |
 |---|---|
-| `poorha.sh` | le script unique (outil, menu, CLI et hookscript) |
+| `poorha.sh` | le script unique (outil, interface, CLI et hookscript) |
 | `poorha.conf.example` | exemple commenté de `/etc/poorha/poorha.conf` (l'assistant le génère) |
 | `install.sh` | installation ou mise à jour depuis GitHub |
+| `tests/` | simulateur de deux hôtes Proxmox : `tests/demo.sh` (essayer l'interface sans risque) et `tests/run-tests.sh` |
+| `CHANGEMENTS.md` | ce qui a changé entre la 0.3 et la 1.0 |
 
 Une fois déployé, chaque hôte contient :
 
@@ -96,6 +99,7 @@ Une fois déployé, chaque hôte contient :
 /etc/poorha/poorha.conf                   la config de CE nœud
 /etc/poorha/guard.disable                 présent seulement si le garde-fou est désactivé
 /var/log/poorha/vzdump-<vmid>.log         journal du dernier vzdump de chaque VM source
+/var/log/poorha/jobs/                     tâches lancées depuis l'interface, avec leur journal (les 40 dernières)
 /var/tmp/poorha-*.tar.zst                 conteneurs : archive reçue, le temps du « pct restore »
 ```
 
@@ -107,7 +111,7 @@ Une fois déployé, chaque hôte contient :
 - Assez d'espace sur le `STORAGE` de chaque hôte pour **toutes** les VM protégées, puisque la réplication peut aller dans les deux sens.
 - Hotplug réseau actif sur les VM. C'est le défaut, et c'est ce qui permet de couper ou rebrancher une carte sans redémarrer la VM.
 - Recommandé : l'**agent invité QEMU** dans les VM. La sauvegarde à chaud est alors cohérente, et PoorHA peut détecter l'IP de garde.
-- `arping`, `whiptail` et `zstd` sont installés automatiquement par le déploiement s'ils manquent.
+- `arping` et `zstd` sont installés automatiquement par le déploiement s'ils manquent.
 - **Proxmox VE 9.3 et plus** : chaque invité reçoit une identité (`uid`), et une restauration par-dessus un invité d'un autre `uid` est refusée (« backup belongs to another guest »). C'est toujours le cas des jumeaux créés avant la mise à jour. PoorHA (0.3.3 et plus) passe donc `--allow-identity-mismatch 1` quand l'hôte de destination connaît l'option ; le jumeau garde son propre `uid`.
 
 **Conteneurs.**
@@ -128,14 +132,14 @@ Tout se fait **depuis un seul hôte**.
 ```bash
 scp poorha.sh root@pve1:/root/
 ssh root@pve1
-chmod +x /root/poorha.sh && /root/poorha.sh     # → assistant de configuration au premier lancement
+chmod +x /root/poorha.sh && /root/poorha.sh     # → l'interface ; au premier lancement, aller dans Setup
 ```
 
-1. **L'assistant** configure ce nœud : nom, IP MGMT, pair, stockage cible, IP de référence.
-2. **Deploy** installe tout sur les deux hôtes et **crée la config du pair**. Il demande quel stockage de l'autre hôte recevra les réplications.
-3. **Select VMs** affiche toutes les VM et tous les conteneurs (marqués `[CT]`) des deux nœuds. Au premier passage, **tout est coché**. Décoche ce que tu ne veux pas protéger. Un écran *Twin vmids* récapitule ensuite le vmid proposé pour chaque jumeau : choisis une ligne pour le changer.
-4. **VM settings** sert à appliquer le profil routeur à OPNsense et à vérifier les IP de garde.
-5. **Replicate**, puis *all* : la première réplication crée tous les jumeaux.
+1. **Setup** configure ce nœud : nom, IP MGMT, pair, stockage cible, IP de référence. `Enter` change une ligne, `S` enregistre.
+2. **Deploy** (dans *Setup*, touche `D`) installe tout sur les deux hôtes et **crée la config du pair**. Il demande quel stockage de l'autre hôte recevra les réplications.
+3. **Guests** affiche toutes les VM et tous les conteneurs des deux nœuds. Au premier passage, **tout est coché**. Décoche ce que tu ne veux pas protéger ; `v` change le vmid proposé pour un jumeau ; `a` applique.
+4. **Pair settings** (`e` sur une paire dans *Overview*) sert à appliquer le profil routeur à OPNsense et à vérifier les IP de garde.
+5. **Replication of all pairs** (`A` dans *Overview*) : la première réplication crée tous les jumeaux.
 
 ### Depuis une installation opnha
 
@@ -149,22 +153,37 @@ La paire 108 ↔ 208 est reprise avec le profil routeur : carte du `WAN_BRIDGE` 
 ## Utilisation
 
 ```
-┌──────────────────────────────── poorha 0.3 ────────────────────────────────┐
-│ On pve1, peer pve2                                                         │
-│                                                                            │
-│                  SOURCE (active)              DESTINATION (standby)        │
-│   VM             HOST    VMID    STATUS       HOST    VMID    STATUS       │
-│   opnsense       pve1    vm108   ACTIVE       pve2    vm208   STANDBY hot  │
-│   homeassistant  pve2    vm110   ACTIVE       pve1    vm110   STANDBY      │
-│   pihole         pve1    ct130   ACTIVE       pve2    ct130   missing      │
-│                                                                            │
-│      status      Detailed status                                           │
-│      replicate   Replicate a VM (or all) onto its twin                     │
-│      …                                                                     │
-└────────────────────────────────────────────────────────────────────────────┘
+ * POORHA  poor man's HA for Proxmox  1.0.0                      @ pve1 <> pve2
++- Menu ---------++- Overview -------------------------------------------------+
+| Overview       ||  Your protected guests and their two copies. ACTIVE: the   |
+| Activity       ||  copy in service. STANDBY: the spare copy, disconnected    |
+| Guests         ||  from the network. LAST COPY: the age of the spare copy.   |
+| Guard          ||  Press Enter on a guest to see what you can do.            |
+| Setup          ||                                                            |
+| Help           ||  GUEST          pve1              pve2                     |
+|                ||  pihole         ct103 ACTIVE      ct203 STANDBY            |
+|                ||  homeassistant  vm105 ACTIVE      vm205 STANDBY            |
+|                ||  opnsense       vm108 ACTIVE      vm208 STANDBY hot        |
++----------------++------------------------------------------------------------+
+ Enter Actions  r Replicate  s Switch  e Settings  A All  Tab Menu  q Quit
 ```
 
-La colonne de gauche est toujours la **copie active**, donc la source d'une réplication, quel que soit le nœud où elle tourne. Si aucune copie n'est active, ou si les deux le sont, la copie locale est à gauche. Les deux statuts permettent alors de voir le problème.
+L'interface est en anglais simple. Chaque écran commence par une explication de ce qu'il montre (`i` la masque ou la réaffiche) :
+
+| Écran | Rôle |
+|---|---|
+| **Overview** | une ligne par paire, une colonne par hôte, l'âge de la dernière copie et le détail de la paire sous le curseur |
+| **Activity** | les tâches lancées (réplication, bascule…), leur avancement et leur journal |
+| **Guests** | choix des VM et conteneurs protégés |
+| **Guard** | état du garde-fou sur chaque hôte, désactivation pour maintenance, test |
+| **Setup** | réglages de ce nœud et déploiement |
+| **Help** | le principe, chaque écran et chaque fonction |
+
+`Enter` sur une paire ouvre le menu des fonctions : *Replication*, *Planned switchover*, *Emergency activation*, *Standby*, *Pair settings*, *Guard test*. La partie basse du menu (« What it does ») décrit précisément la fonction sous le curseur ; la même description est reprise sur la page de la tâche et dans *Help*.
+
+**Souris.** Un clic choisit une entrée du menu, une ligne, un bouton ou une touche de la barre du bas ; la molette déplace le curseur. Pour sélectionner du texte, maintenir `Shift` (`Option` dans le Terminal de macOS), ou `m` pour couper la souris dans PoorHA.
+
+**Tâches en arrière-plan.** Ce qui modifie une VM est lancé comme une tâche détachée, avec son journal dans `/var/log/poorha/jobs/`. Elle continue si la fenêtre ou la session SSH se ferme, ce qui arrive quand on bascule le routeur. On la retrouve dans *Activity*, ou avec `poorha jobs` et `poorha log`.
 
 **Répliquer** copie une VM sur son jumeau, dans le sens *actif → veille* par défaut. *all* fait de même pour toutes les paires dont le sens est clair. PoorHA :
 - **refuse** d'écraser une copie ACTIVE ;
@@ -199,6 +218,8 @@ poorha activate 108 pve2 [-f]             # urgence
 poorha standby 108 pve1
 poorha guard test 108 pve2 | guard off pve1 | guard on pve1
 poorha deploy
+poorha config show | config REF_IP=192.168.1.2   # réglages de ce nœud
+poorha jobs | poorha log [TÂCHE]            # tâches lancées depuis l'interface
 ```
 
 `VM` est le vmid local, le vmid du pair ou le nom de la VM. `NODE` est le nom d'un des deux hôtes. Options communes : `-y` (sans confirmation), `-f` (forcer), `--no-start`, `--replicate` / `--no-replicate`.
@@ -225,7 +246,8 @@ Proxmox exécute `poorha-guard.sh <vmid> pre-start` avant chaque démarrage d'un
 
 - **Copie à l'instant T.** Le jumeau reflète la source au moment de la dernière réplication.
 - **Copie complète à chaque fois.** `vzdump` transfère tout le disque. Pour de grosses VM, cela prend du temps et de la bande passante sur le lien MGMT.
-- **Échec en cours de transfert.** La destination peut se retrouver absente ou incomplète : il faut relancer. La source n'est jamais touchée.
+- **Échec en cours de transfert.** La destination peut se retrouver absente ou incomplète : il faut relancer. La source n'est jamais touchée. Si la restauration est refusée **avant** d'avoir écrit, le jumeau est laissé tel quel et le message le dit.
+- **Un verrou par paire, par hôte.** Il empêche deux opérations simultanées lancées du même hôte, pas une opération lancée au même moment depuis l'autre.
 - **MAC identiques.** C'est voulu, et sûr **uniquement** parce qu'une seule copie est branchée à la fois.
 - **Ne modifie jamais une copie en veille.** Elle serait écrasée à la prochaine réplication.
 - **Points de montage de conteneur** : seuls le `rootfs` et les volumes `backup=1` sont répliqués (voir *Prérequis*).

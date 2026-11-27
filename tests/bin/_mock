@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Simulator of the Proxmox commands poorha uses, for two fake hosts.
+#   POORHA_SIM        the simulated world (hosts file, LAN, knobs)
+#   POORHA_TEST_ROOT  the root of the host this command "runs on"
+# Called through the small wrappers beside it (qm, pct, ssh, vzdump...).
+set -u
+name=$1; shift
+SIM=${POORHA_SIM:?POORHA_SIM not set}
+R=${POORHA_TEST_ROOT:-}
+slow() { sleep "$(cat "$SIM/speed" 2>/dev/null || echo 0)"; }
+
+conf_of() {   # conf_of qm|pct ID -> path
+  if [ "$1" = pct ]; then echo "$R/etc/pve/lxc/$2.conf"; else echo "$R/etc/pve/qemu-server/$2.conf"; fi
+}
+is_running() {   # is_running qm|pct ID
+  if [ "$1" = pct ]; then [ -e "$R/run/lxc/$2" ]; else [ -e "$R/var/run/qemu-server/$2.pid" ]; fi
+}
+set_running() {
+  mkdir -p "$R/run/lxc" "$R/var/run/qemu-server"
+  if [ "$1" = pct ]; then : >"$R/run/lxc/$2"; else cat "$SIM/anchor.pid" >"$R/var/run/qemu-server/$2.pid"; fi
+}
+set_stopped() { rm -f "$R/run/lxc/$2" "$R/var/run/qemu-server/$2.pid"; }
+urlenc() { local s=$1; s=${s//%/%25}; s=${s//:/%3A}; printf '%s' "$s"; }
+conf_put() {   # conf_put FILE KEY VALUE
+  local f=$1 k=$2 v=$3 tmp
+  tmp=$(mktemp)
+  if [ "$k" = description ]; then
+    { while IFS= read -r l; do printf '#%s\n' "$(urlenc "$l")"; done <<<"$v"; grep -v '^#' "$f"; } >"$tmp"
+  elif grep -q "^$k: " "$f"; then
+    awk -v k="$k" -v v="$v" 'index($0, k ": ") == 1 { print k ": " v; next } { print }' "$f" >"$tmp"
+  else
+    { cat "$f"; printf '%s: %s\n' "$k" "$v"; } >"$tmp"
+  fi
+  cat "$tmp" >"$f"; rm -f "$tmp"
+}
+
+guest_cmd() {   # qm | pct
+  local c=$name sub=${1:-} id=${2:-} f
+  shift 2 2>/dev/null || true
+  if [ "$sub" = help ]; then
+    echo "USAGE: $c $id"
+    [ -e "$SIM/old-pve" ] || [ -e "$SIM/hide-idm" ] || echo "  --allow-identity-mismatch <boolean> (default = 0)"
+    return 0
+  fi
+  if [ "$c" = pct ] && [ "$sub" = restore ]; then restore_cmd pct "$id" "$@"; return; fi
+  f=$(conf_of "$c" "$id")
+  [ -e "$f" ] || { echo "Configuration file '$f' does not exist" >&2; return 2; }
+  case $sub in
+    config) sed '/^\[/,$d' "$f" | grep -v '^#' ;;
+    status) if is_running "$c" "$id"; then echo "status: running"; else echo "status: stopped"; fi ;;
+    set)
+      while [ $# -gt 0 ]; do
+        case $1 in
+          --delete) sed -i.bak "/^$2: /d" "$f"; rm -f "$f.bak"; shift 2 ;;
+          --*)      conf_put "$f" "${1#--}" "$2"; shift 2 ;;
+          *)        shift ;;
+        esac
+      done ;;
+    start)
+      is_running "$c" "$id" && { echo "already running" >&2; return 255; }
+      grep -q '^lock: ' "$f" && { echo "guest is locked" >&2; return 255; }
+      if grep -q '^hookscript: ' "$f"; then
+        "$R/var/lib/vz/snippets/poorha-guard.sh" "$id" pre-start || { echo "hookscript error for $id on pre-start (command failed: exit code 1)" >&2; return 255; }
+      fi
+      set_running "$c" "$id" ;;
+    shutdown|stop) slow; set_stopped "$c" "$id" ;;
+    unlock) sed -i.bak '/^lock: /d' "$f"; rm -f "$f.bak" ;;
+    guest) return 1 ;;
+    *) echo "mock $c: unknown subcommand $sub" >&2; return 1 ;;
+  esac
+}
+
+vzdump_cmd() {
+  local id=$1 c=qm f
+  f=$(conf_of qm "$id"); [ -e "$f" ] || { c=pct; f=$(conf_of pct "$id"); }
+  [ -e "$f" ] || { echo "ERROR: no such guest $id" >&2; return 2; }
+  echo "INFO: starting new backup job: vzdump $*" >&2
+  # Like the real one: the backup of a container is read by an unprivileged user,
+  # so a restrictive umask inherited from the caller makes it fail.
+  if [ "$c" = pct ] && [ "$(umask)" != 0022 ]; then
+    echo "INFO: tar: /var/lib/vz/dump/vzdump-lxc-$id.tmp: Cannot open: Permission denied" >&2
+    echo "ERROR: Backup of VM $id failed - command 'tar cpf -' failed: exit code 2" >&2; return 1
+  fi
+  if grep -q '^lock: ' "$f" || [ -e "$SIM/fail-vzdump" ]; then
+    echo "ERROR: Backup of VM $id failed - simulated failure" >&2; return 1
+  fi
+  echo "SIM-ARCHIVE $c $id"
+  sed '/^\[/,$d' "$f"
+  echo "---END-CONFIG---"
+  head -c 200000 /dev/zero | tr '\0' 'x'
+  echo "INFO: Finished Backup of VM $id" >&2
+}
+
+# restore_cmd qmrestore - ID [opts]   |   restore_cmd pct ID FILE [opts]
+restore_cmd() {
+  local c=$1 src id f tmp allow=0 hdr t sid olduid newuid
+  shift
+  if [ "$c" = pct ]; then id=$1; src=$2; else src=$1; id=$2; c=qm; fi
+  shift 2
+  while [ $# -gt 0 ]; do [ "$1" = --allow-identity-mismatch ] && allow=${2:-0}; shift; done
+  f=$(conf_of "$c" "$id"); mkdir -p "${f%/*}"
+  tmp=$(mktemp)
+  if [ "$src" = - ]; then cat >"$tmp"; else cat "$src" >"$tmp"; fi
+  read -r hdr t sid <"$tmp"
+  [ "$hdr" = SIM-ARCHIVE ] || { echo "ERROR: not an archive" >&2; rm -f "$tmp"; return 255; }
+  echo "restore vma archive: vma extract -v -r /var/tmp/vzdumptmp.fifo - /var/tmp/vzdumptmp"
+  echo "CFG: size: 939 name: qemu-server.conf"
+  newuid=$(sed -n 's/^meta: .*uid=\([a-z0-9]*\).*/\1/p' "$tmp" | head -n1)
+  olduid=""; [ -e "$f" ] && olduid=$(sed -n 's/^meta: .*uid=\([a-z0-9]*\).*/\1/p' "$f" | head -n1)
+  if [ -n "$olduid" ] && [ -n "$newuid" ] && [ "$olduid" != "$newuid" ] && [ "$allow" != 1 ] && [ ! -e "$SIM/old-pve" ]; then
+    echo "backup belongs to another guest: its uid '$newuid' differs from uid '$olduid' of the existing VM $id - use 'allow-identity-mismatch' to overwrite the VM anyway" >&2
+    rm -f "$tmp"; return 255
+  fi
+  if [ -e "$f" ] && is_running "$c" "$id"; then echo "unable to restore VM $id - VM is running" >&2; rm -f "$tmp"; return 255; fi
+  if [ -e "$f" ] && grep -q '^protection: 1' "$f"; then echo "VM $id is protected" >&2; rm -f "$tmp"; return 255; fi
+  echo "new volume ID is 'local:$id/vm-$id-disk-0.qcow2'"
+  if [ -e "$SIM/fail-restore" ]; then
+    echo "lock: create" >>"$f"; echo "ERROR: simulated failure in the middle of the restore" >&2; rm -f "$tmp"; return 255
+  fi
+  for p in 20 40 60 80 100; do slow; echo "progress $p% (read $((p * 2147483)) bytes, duration $((p / 20)) sec)"; done
+  sed -n '2,/^---END-CONFIG---$/p' "$tmp" | sed '$d' | sed "s/vm-$sid-disk/vm-$id-disk/g; s/:$sid\//:$id\//g" >"$f.new"
+  [ -z "$olduid" ] || [ -z "$newuid" ] || sed -i.bak "s/uid=$newuid/uid=$olduid/" "$f.new"
+  rm -f "$f.new.bak"; mv "$f.new" "$f"; rm -f "$tmp"
+  [ -z "$olduid" ] || echo "guest identity: kept uid $olduid"
+  echo "rescan volumes..."
+}
+
+case $name in
+  qm|pct) guest_cmd "$@" ;;
+  vzdump) vzdump_cmd "$@" ;;
+  qmrestore)
+    if [ "${1:-}" = help ]; then
+      echo "USAGE: qmrestore <archive> <vmid> [OPTIONS]"
+      [ -e "$SIM/old-pve" ] || [ -e "$SIM/hide-idm" ] || echo "  --allow-identity-mismatch <boolean> (default = 0)"
+    else restore_cmd qmrestore "$@"; fi ;;
+  zstd)
+    case " $* " in
+      *" -t "*) exit 0 ;;
+      *) cat ;;
+    esac ;;
+  lxc-info) id=""; while [ $# -gt 0 ]; do [ "$1" = -n ] && id=$2; shift; done
+            [[ " ${BASH_ARGV[*]:-} " == *"-sH"* ]] || true
+            [ -e "$R/run/lxc/$id" ] && echo RUNNING || echo STOPPED ;;
+  pvesm)
+    case "${1:-} ${2:-}" in
+      "status --content") printf 'Name Type Status Total Used Available %%\n'; cat "$R/storages" ;;
+      "status --storage") printf 'Name Type Status Total Used Available %%\n'; grep "^$3 " "$R/storages" ;;
+      "set local") echo "content $4" >>"$R/etc/pve/storage.cfg" ;;
+      *) exit 1 ;;
+    esac ;;
+  pvesh)   # pvesh get /nodes/N/TYPE/ID/config --output-format json
+    IFS=/ read -r _ _ _ t id _ <<<"$2"
+    f=$(conf_of "$([ "$t" = lxc ] && echo pct || echo qm)" "$id")
+    python3 - "$f" <<'EOF'
+import sys, json, urllib.parse
+d = [urllib.parse.unquote(l[1:].rstrip("\n")) for l in open(sys.argv[1]) if l.startswith("#")]
+print(json.dumps({"description": "\n".join(d)}))
+EOF
+    ;;
+  arping)  # answers if a running guest with that IP has a connected NIC on the bridge, or if the IP is a fixed LAN device
+    br=""; ip=""
+    while [ $# -gt 0 ]; do case $1 in -I) br=$2; shift ;; -c|-w) shift ;; -*) ;; *) ip=$1 ;; esac; shift; done
+    grep -qx "$ip" "$SIM/lan-static" 2>/dev/null && exit 0
+    while read -r node c id gip; do
+      [ "$gip" = "$ip" ] || continue
+      f=$(R=$SIM/$node conf_of "$c" "$id"); [ -e "$f" ] || continue
+      R=$SIM/$node is_running "$c" "$id" || continue
+      grep -E "^net[0-9]+: .*bridge=$br(,|\$)" "$f" | grep -qv 'link_down=1' && exit 0
+    done <"$SIM/guest-ips"
+    sleep "$(cat "$SIM/speed" 2>/dev/null || echo 0)"
+    exit 1 ;;
+  ping) exit 0 ;;
+  hostname) if [ "${1:-}" = -s ] && [ -r "$R/hostname" ]; then cat "$R/hostname"; else echo simhost; fi ;;
+  ssh)
+    while [ $# -gt 0 ]; do case $1 in -o|-i|-p) shift 2 ;; -*) shift ;; *) break ;; esac; done
+    host=${1#*@}; shift
+    node=$(awk -v h="$host" '$1 == h { print $2 }' "$SIM/hosts")
+    [ -n "$node" ] || { echo "ssh: unknown host $host" >&2; exit 255; }
+    [ -e "$SIM/$node/down" ] && exit 255
+    if [ $# -eq 0 ]; then exit 0; fi
+    POORHA_TEST_ROOT=$SIM/$node bash -c "$*" ;;
+  *) echo "mock: unknown command $name" >&2; exit 127 ;;
+esac
