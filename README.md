@@ -1,6 +1,6 @@
 # PoorHA — la haute dispo du pauvre pour VM et conteneurs Proxmox
 
-Redondance **manuelle** de VM et de **conteneurs LXC** entre deux hôtes Proxmox **non clusterisés**, sans Ceph ni stockage partagé. C'est la généralisation d'opnha (son prédécesseur, retiré) : le même principe, appliqué à toutes les VM et à tous les conteneurs qu'on veut, et plus seulement au routeur OPNsense.
+Redondance **manuelle** de VM et de **conteneurs LXC** entre deux hôtes Proxmox **non clusterisés**, sans Ceph ni stockage partagé. Le principe s'applique à toutes les VM et à tous les conteneurs qu'on veut, routeur OPNsense compris.
 
 Tout tient dans **un seul script**, `poorha.sh`. On le copie sur un hôte, et il se déploie lui-même sur les deux. Il fournit :
 
@@ -26,7 +26,7 @@ Chaque VM protégée a un **jumeau** sur l'autre nœud. C'est une copie exacte, 
 | stopped (links up) | arrêtée | branchées ; le garde-fou surveille son démarrage |
 | missing | absente | sera créée par la première réplication |
 
-Le fonctionnement repose sur quatre mécanismes, les mêmes qu'opnha :
+Le fonctionnement repose sur quatre mécanismes :
 
 - **Réplication.** `vzdump` à chaud de la VM source, transmis en flux direct (`zstd` → SSH → `qmrestore`) par-dessus le jumeau. La copie est remise en veille ensuite. La note de la VM indique la source et la date.
 - **Veille.** Le jumeau est « débranché ». Il est **arrêté** (`standby=cold`, le défaut) ou **démarré** (`standby=hot`, pour un routeur).
@@ -140,15 +140,6 @@ chmod +x /root/poorha.sh && /root/poorha.sh     # → l'interface ; au premier l
 3. **Guests** affiche toutes les VM et tous les conteneurs des deux nœuds. Au premier passage, **tout est coché**. Décoche ce que tu ne veux pas protéger ; `v` change le vmid proposé pour un jumeau ; `a` applique.
 4. **Pair settings** (`e` sur une paire dans *Overview*) sert à appliquer le profil routeur à OPNsense et à vérifier les IP de garde.
 5. **Replication of all pairs** (`A` dans *Overview*) : la première réplication crée tous les jumeaux.
-
-### Depuis une installation opnha
-
-```bash
-poorha import-opnha     # sur l'un des deux hôtes : reprend /etc/opnsense-ha/ha.conf
-poorha deploy           # crée la config du pair, remplace le hookscript opnha
-```
-
-La paire 108 ↔ 208 est reprise avec le profil routeur : carte du `WAN_BRIDGE` gardée, `GW_IP` comme IP de garde. opnha peut ensuite être supprimé des deux hôtes. La commande à lancer est affichée à la fin de l'import.
 
 ## Utilisation
 

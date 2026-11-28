@@ -30,7 +30,7 @@ continuent si la fenêtre ou la session SSH se ferme (cas d'une bascule du route
 **Sécurité.**
 - La configuration est lue comme des données : plus de `source` ni d'`eval`, ni dans l'outil ni dans le
   garde-fou. Chaque valeur est validée avant de servir dans une commande root.
-- Les entrées reçues du pair (`deploy`) et l'ancien `ha.conf` d'opnha sont analysés de la même façon.
+- Les entrées reçues du pair (`deploy`) sont analysées de la même façon.
 - Fichier de configuration en 600, dossiers de journaux et d'état en 700.
 - Un verrou par paire : une seule opération à la fois.
 - Une restauration **refusée avant d'écrire** (cas de PVE 9.3 ce 27 novembre) laisse le jumeau tel quel :
@@ -53,7 +53,7 @@ hôtes. On peut revenir à la 0.3.3 sans rien convertir.
 | 0.3.3 | 1.0.0 |
 |---|---|
 | Menu whiptail | Interface plein écran |
-| `status`, `list`, `add`, `remove`, `set`, `replicate`, `activate`, `standby`, `switch`, `guard`, `deploy`, `import-opnha` | Inchangés |
+| `status`, `list`, `add`, `remove`, `set`, `replicate`, `activate`, `standby`, `switch`, `guard`, `deploy` | Inchangés |
 | `select` (liste à cocher) | Écran *Guests* (`poorha select` l'ouvre) |
 | `config` (assistant) | Écran *Setup* ; en plus `poorha config NOM=valeur…` et `config show` |
 | *VM settings* | *Pair settings* (`e` dans l'aperçu), avec « ne plus protéger » |

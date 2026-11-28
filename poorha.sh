@@ -1404,41 +1404,6 @@ cmd_deploy() {
   info "deployment done"
 }
 
-# ---------------------------------------------------- import from opnha ----
-cmd_import_opnha() {
-  local f=$TR/etc/opnsense-ha/ha.conf me ot lv pv wan h line k
-  local -A O=()
-  [ -r "$f" ] || die "$f not found"
-  while IFS= read -r line || [ -n "$line" ]; do      # read as data, like our own config
-    split_words "$line"
-    ((${#WORDS[@]} == 1)) && [[ ${WORDS[0]} == [A-Z]*=* ]] || continue
-    O[${WORDS[0]%%=*}]=${WORDS[0]#*=}
-  done <"$f"
-  h=$(hostname -s)
-  if [ "$h" = "${O[NODE_A_NAME]:-}" ]; then me=A; ot=B; elif [ "$h" = "${O[NODE_B_NAME]:-}" ]; then me=B; ot=A
-  else die "this host ($h) is neither ${O[NODE_A_NAME]:-?} nor ${O[NODE_B_NAME]:-?} in $f"; fi
-  lv=${O[NODE_${me}_VMID]:-}; pv=${O[NODE_${ot}_VMID]:-}
-
-  if ! load_conf; then
-    for k in "NODE_NAME=$h" "NODE_IP=${O[NODE_${me}_IP]:-}" "PEER_NAME=${O[NODE_${ot}_NAME]:-}" "PEER_IP=${O[NODE_${ot}_IP]:-}" \
-             "STORAGE=${O[NODE_${me}_STORAGE]:-}" "REF_IP=${O[REF_IP]:-}" "HEALTH_PING=${O[HEALTH_PING]:-}"; do
-      [ -z "${k#*=}" ] || setting_check "${k%%=*}" "${k#*=}" || die "$f: ${k%%=*}: $REPLY"
-      printf -v "${k%%=*}" '%s' "${k#*=}"
-    done
-    defaults
-  fi
-  has_vm "$lv" && die "vm$lv is already protected by poorha"
-  [[ ${O[WAN_BRIDGE]:-} =~ $RE_NAME ]] || die "WAN_BRIDGE missing in $f"
-  wan=$(qm config "$lv" 2>/dev/null | grep -E "^net[0-9]+:.*bridge=${O[WAN_BRIDGE]}(,|$)" | head -n1 | cut -d: -f1)
-  [ -n "$wan" ] || die "no NIC of VM $lv on the WAN bridge ${O[WAN_BRIDGE]}"
-  vm_set "$lv" "peer=$pv" standby=hot "keep=$wan" "guard=${O[GW_IP]:-}" "ref=${O[REF_IP]:-}" "note=$ROUTER_NOTE"
-  write_conf
-  info "imported: $(vm_line "$lv")"
-  echo "   Next: \"poorha deploy\" (creates the config on $PEER_NAME and replaces the opnha hookscript)."
-  echo "   opnha can then be removed from both hosts:"
-  echo "     rm -rf /usr/local/sbin/opnha $SNIPPET_DIR/opnha-guard.sh /etc/opnsense-ha"
-}
-
 # ------------------------------------------------------------ settings ----
 cmd_config_set() {   # cmd_config_set NAME=value... -- settings of THIS node
   local kv
@@ -3080,7 +3045,6 @@ poorha $VERSION -- poor man's HA for Proxmox VMs and containers, two hosts
   poorha deploy   [-y]                     installs everything on both hosts
   poorha config   [show | NAME=value...]   settings of this host (no argument: interface)
   poorha jobs   |   poorha log [JOB]       operations started from the interface
-  poorha import-opnha                      takes over an opnha setup
   poorha version
 
   VM = local vmid, peer vmid or name (VMs and containers alike)
@@ -3203,14 +3167,13 @@ main() {
   done
   PEER_DOWN=0
 
-  if [ "$cmd" = import-opnha ]; then cmd_import_opnha; exit $?; fi
   if ! load_conf; then
     case "$cmd" in
       menu|select) [ -t 0 ] && [ -t 1 ] || die "no configuration: run \"poorha\" on a terminal, or \"poorha config NAME=value...\""
                    cmd_tui setup; exit 0 ;;
       config)      ;;
       jobs|log)    ;;
-      *)           die "no configuration: run \"poorha\" (Setup), or \"poorha import-opnha\"" ;;
+      *)           die "no configuration: run \"poorha\" (Setup)" ;;
     esac
   fi
   for m in "${CONF_WARN[@]}"; do warn "$CONF: $m"; done
