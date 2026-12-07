@@ -21,7 +21,7 @@ running() { [ -e "$SIM/$1/var/run/qemu-server/$2.pid" ] || [ -e "$SIM/$1/run/lxc
 
 t_basics() {
   echo "[basics]"; world
-  check "version" '[ "$("$POORHA" version)" = "poorha 1.0.0" ]'
+  check "version" '[ "$("$POORHA" version)" = "poorha 1.0.1" ]'
   check "script is pure ASCII" '! LC_ALL=C grep -q "[^[:print:][:space:]]" "$SCRIPT"'
   check "help" '"$POORHA" help | grep -q "emergency activation"'
   check "unknown option refused" '[ "$(run status --frobnicate)" != 0 ]'

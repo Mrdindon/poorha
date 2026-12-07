@@ -144,7 +144,7 @@ chmod +x /root/poorha.sh && /root/poorha.sh     # → l'interface ; au premier l
 ## Utilisation
 
 ```
- * POORHA  poor man's HA for Proxmox  1.0.0                      @ pve1 <> pve2
+ * POORHA  poor man's HA for Proxmox  1.0.1                      @ pve1 <> pve2
 +- Menu ---------++- Overview -------------------------------------------------+
 | Overview       ||  Your protected guests and their two copies. ACTIVE: the   |
 | Activity       ||  copy in service. STANDBY: the spare copy, disconnected    |
