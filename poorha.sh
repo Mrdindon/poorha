@@ -22,7 +22,7 @@
 #  Proxmox VE host, or installed by "poorha deploy").
 # =============================================================================
 
-VERSION=1.0.0
+VERSION=1.0.1
 
 # POORHA_TEST_ROOT: test suite only, an alternate root for every path below.
 TR=${POORHA_TEST_ROOT:-}
@@ -1033,7 +1033,7 @@ replicate_recover() {   # replicate_recover KEY DST "<config before>" PROT RUN R
 }
 
 cmd_replicate() {   # cmd_replicate KEY SRC DST [start=1] [switching=0]
-  local k=$1 s=$2 d=$3 start=${4:-1} switching=${5:-0} sv dv d_exists d_prot d_run d_conf warns="" msg t0 note dstore mode c t w rlog why need avail
+  local k=$1 s=$2 d=$3 start=${4:-1} switching=${5:-0} sv dv d_exists d_prot d_run d_conf warns="" msg t0 note dstore mode c t w rlog why need avail name tr=$SECONDS
   [ "$s" != "$d" ] || die "source and destination are the same"
   sv=$(svmid "$k" "$s"); dv=$(svmid "$k" "$d"); mode=$(vget "$k" standby); c=$(pcmd "$k"); t=$(vtype "$k")
   [[ $sv =~ ^[0-9]+$ && $dv =~ ^[0-9]+$ ]] || die "invalid vmids for this pair ($sv, $dv)"
@@ -1074,13 +1074,15 @@ cmd_replicate() {   # cmd_replicate KEY SRC DST [start=1] [switching=0]
     fi
   fi
 
-  msg="Replication of ${VM_NAME:-guest $sv}:  $(label "$k" "$s")  ->  $(label "$k" "$d")\nTarget storage: $dstore\n\n"
+  name=${VM_NAME:-guest $sv}
+  msg="Replication of $name:  $(label "$k" "$s")  ->  $(label "$k" "$d")\nTarget storage: $dstore\n\n"
   if ((d_exists)); then msg+="Guest $dv on $(nname "$d") will be OVERWRITTEN."; else msg+="Guest $dv is created on $(nname "$d")."; fi
   ((d_prot)) && msg+="\nIts protection flag is lifted for the restore (the copy then gets the source's setting)."
   [ -n "$warns" ] && msg+="\n\nWARNING:\n$warns"
   confirm "$msg" || die "cancelled"
   if [ -n "$warns" ] && ((YES)); then printf 'WARNING:\n%b' "$warns" >&2; fi
 
+  info "replication of $name: $(label "$k" "$s") -> $(label "$k" "$d")"
   if ((d_prot)); then
     info "lifting the protection of $(label "$k" "$d")"
     on "$d" "$c set $dv --protection 0 >/dev/null" </dev/null || die "cannot lift the protection of $(label "$k" "$d")"
@@ -1117,7 +1119,7 @@ cmd_replicate() {   # cmd_replicate KEY SRC DST [start=1] [switching=0]
        Guest $dv on $(nname "$d") may be missing or incomplete: run the replication again."
   fi
   rm -f "$rlog"
-  info "transfer done in $((SECONDS - t0)) s"
+  dur $((SECONDS - t0)); info "transfer of $name done in $REPLY"
 
   info "post-restore of $(label "$k" "$d")"
   on "$d" "$c set $dv --onboot $([ "$mode" = hot ] && echo 1 || echo 0) --hookscript $SNIPPET_REF >/dev/null" </dev/null \
@@ -1131,32 +1133,47 @@ cmd_replicate() {   # cmd_replicate KEY SRC DST [start=1] [switching=0]
     on "$d" "$c start $dv" </dev/null || warn "start refused -- see Tasks on $(nname "$d")"
   fi
   echo
-  info "replication OK: $(label "$k" "$d") is a copy of $(label "$k" "$s") as of $(date '+%F %T')"
+  dur $((SECONDS - tr))
+  info "replication OK: $name -- $(label "$k" "$d") is a copy of $(label "$k" "$s") as of $(date '+%F %T') (took $REPLY)"
 }
 
 cmd_replicate_all() {   # active -> standby for every pair whose direction is clear
-  local start=${1:-1} k dir plan=() msg="" ok=0 failed="" p oy
+  local start=${1:-1} k dir plan=() names=() sum=() msg="" ok=0 nfail=0 failed="" p oy i=0 t0 tall=$SECONDS res line
   sorted_ids
   for k in "${SORTED[@]}"; do
     dir=$(auto_direction "$k")
     if [ -n "$dir" ]; then
       plan+=("$k $dir")
       get_vm "$k" "${dir% *}"
+      names+=("${VM_NAME:--}")
       msg+="  $(label "$k" "${dir% *}")  ->  $(label "$k" "${dir#* }")   ${VM_NAME:-}\n"
     else
-      msg+="  $(kind "$k")$k: skipped (no copy active, or both active)\n"
+      get_vm "$k" L; [ -n "$VM_NAME" ] || get_vm "$k" P
+      msg+="  $(kind "$k")$k${VM_NAME:+ $VM_NAME}: skipped (no copy active, or both active)\n"
+      printf -v line '%-8s %-9s %-22s %s' skipped "$(kind "$k")$k" "${VM_NAME:--}" "no copy active, or both active"
+      sum+=("$line")
     fi
   done
   ((${#plan[@]})) || die "nothing to replicate: no pair has a single active copy"
   confirm "Replication active -> standby:\n\n${msg}\nEach destination is OVERWRITTEN." || die "cancelled"
+  for line in "${sum[@]}"; do ev sum "$line"; done
   oy=$YES; YES=1
   for p in "${plan[@]}"; do
     # shellcheck disable=SC2086
     set -- $p
-    echo; info "=== $(kind "$1")$1 ==="
-    if ( cmd_replicate "$1" "$2" "$3" "$start" ); then ok=$((ok + 1)); else failed+=" $(kind "$1")$1"; fi
+    echo; info "=== $((i + 1))/${#plan[@]}: $(kind "$1")$1 ${names[i]} ==="
+    t0=$SECONDS
+    if ( cmd_replicate "$1" "$2" "$3" "$start" ); then ok=$((ok + 1)); res=OK
+    else nfail=$((nfail + 1)); failed+=" $(kind "$1")$1"; res=FAILED; fi
+    dur $((SECONDS - t0))
+    printf -v line '%-8s %-9s %-22s %s -> %s   %s' "$res" "$(kind "$1")$1" "${names[i]}" "$(nname "$2")" "$(nname "$3")" "$REPLY"
+    sum+=("$line"); ev sum "$line"
+    i=$((i + 1))
   done
   YES=$oy
+  dur $((SECONDS - tall))
+  echo; echo "Summary ($ok OK, $nfail failed, total $REPLY):"
+  for line in "${sum[@]}"; do echo "  $line"; done
   echo
   [ -z "$failed" ] || die "$ok replication(s) OK -- FAILED:$failed"
   info "$ok replication(s) OK"
@@ -2360,7 +2377,7 @@ show_log() {
 
 # --- view: monitor of a job --------------------------------------------------------
 view_monitor() {
-  local d=$MON_JOB state t0="" t1="" t kind text steps=() warns=() errs=() note="" i n pct="" bar line w=$((COLS - MENU_W - 6)) tailn
+  local d=$MON_JOB state t0="" t1="" t kind text steps=() warns=() errs=() sums=() note="" i n pct="" bar line w=$((COLS - MENU_W - 6)) tailn
   local -a logl=() shown=()
   HINTS=("l:Full log" "c:Stop" "Esc:Back")
   [ -d "$d" ] || { notes dim "This job is no longer kept."; return; }
@@ -2369,7 +2386,7 @@ view_monitor() {
     while IFS=$'\t' read -r t kind text; do
       [ -n "$t0" ] || t0=$t
       t1=$t
-      case $kind in step) steps+=("$text") ;; warn) warns+=("$text") ;; error) errs+=("$text") ;; note) note=$text ;; esac
+      case $kind in step) steps+=("$text") ;; warn) warns+=("$text") ;; error) errs+=("$text") ;; note) note=$text ;; sum) sums+=("$text") ;; esac
     done <"$d/events"
   fi
   state_badge "$state"
@@ -2400,6 +2417,13 @@ view_monitor() {
     elif ((i == n - 1)) && [ "$state" = failed ]; then row "    ${C[err]}${G[err]}${C[norm]} ${steps[i]}"
     else row "    ${C[ok]}${G[ok]}${C[norm]} ${steps[i]}"; fi
   done
+  if ((${#sums[@]})); then
+    blank; row "  ${C[accent]}Summary${C[norm]}"
+    for text in "${sums[@]}"; do
+      case $text in OK*) i=ok ;; FAILED*) i=err ;; *) i=dim ;; esac
+      row "    ${C[$i]}${text%% *}${C[norm]}${text#"${text%% *}"}"
+    done
+  fi
   for text in "${warns[@]}"; do notes warn "! $text"; done
   for text in "${errs[@]}"; do notes err "$text"; done
   [ -z "$note" ] || { blank; notes accent "Now: $note"; }
